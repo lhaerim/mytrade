@@ -597,17 +597,18 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="계산 결과만 출력하고 Notion에 쓰지 않음")
     args = ap.parse_args()
-    token = os.environ.get("NOTION_TOKEN")
+    # 붙여넣을 때 섞인 앞뒤 공백·줄바꿈은 제거한다 (헤더에 들어가면 요청이 거부됨)
+    token = (os.environ.get("NOTION_TOKEN") or "").strip()
     if not token:
         print("NOTION_TOKEN 환경 변수가 없습니다(GitHub Secrets에 NOTION_TOKEN으로 등록).", file=sys.stderr)
         return 1
-    page_id = os.environ.get("NOTION_PAGE_ID") or DEFAULT_PAGE_ID
+    page_id = (os.environ.get("NOTION_PAGE_ID") or "").strip() or DEFAULT_PAGE_ID
 
     chart_store = None
-    chart_token = os.environ.get("GH_CHART_TOKEN")
+    chart_token = (os.environ.get("GH_CHART_TOKEN") or "").strip()
     if chart_token:
         # 기본값: 이 워크플로우를 실행하는 GitHub 계정의 mychart 저장소
-        repo = os.environ.get("CHART_REPO") or f"{os.environ.get('GITHUB_REPOSITORY_OWNER', '')}/mychart"
+        repo = (os.environ.get("CHART_REPO") or "").strip() or f"{os.environ.get('GITHUB_REPOSITORY_OWNER', '')}/mychart"
         if repo.startswith("/"):
             print("CHART_REPO(예: 계정이름/mychart)를 알 수 없습니다.", file=sys.stderr)
             return 1
