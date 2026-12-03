@@ -1,0 +1,46 @@
+name: Hourly sync (trades + prices)
+
+# 매시 30분에 1회 자동 실행. 새 기록이 있는지, 가격이 바뀌었는지 따지지 않고 매번 아래를 함께 처리한다.
+#   1) 매매일지 전체를 다시 읽어 보유주식 재계산   2) 가격 재조회
+#   3) 분류별 비율 이미지 생성 → mychart(공개 저장소)에 덮어쓰기 → Notion 이미지 링크 갱신
+# cron은 UTC 기준이지만 KST(UTC+9)와는 정시 차이만 나므로 '30분'은 KST로도 매시 30분이다.
+# 기록 등록 직후 바로 반영하려면 Actions → Hourly sync (trades + prices) → Run workflow 로 수동 실행한다.
+on:
+  schedule:
+    - cron: "30 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: hourly-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Seoul
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Korean font (chart labels)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-nanum
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Sync Notion (holdings + category ratio)
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          GH_CHART_TOKEN: ${{ secrets.GH_CHART_TOKEN }}
+          NOTION_PAGE_ID: ${{ vars.NOTION_PAGE_ID }}
+          CHART_REPO: ${{ vars.CHART_REPO }}
+        run: python src/sync_trading_log.py
