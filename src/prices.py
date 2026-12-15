@@ -26,10 +26,37 @@ def _last_close(symbol: str) -> float:
     return float(close.iloc[-1])
 
 
+def _history(symbol: str, start: str) -> dict:
+    """start(YYYY-MM-DD)부터의 일별 종가 {date: 종가}."""
+    import FinanceDataReader as fdr
+
+    df = fdr.DataReader(symbol, start)
+    if df is None or df.empty or "Close" not in df:
+        raise ValueError(f"가격 기록 없음: {symbol}")
+    close = df["Close"].dropna()
+    return {idx.date(): float(v) for idx, v in close.items()}
+
+
 class PriceFetcher:
-    def __init__(self, fetch=_last_close):
+    def __init__(self, fetch=_last_close, history=_history):
         self._fetch = fetch
+        self._history = history
         self._cache: dict[str, float] = {}
+
+    def history_krw(self, ticker: str, category: str, start) -> dict:
+        """일별 원화 종가. 해외 티커는 날짜별 USD/KRW로 환산한다."""
+        s = start.strftime("%Y-%m-%d") if hasattr(start, "strftime") else str(start)
+        h = self._history(ticker, s)
+        if category in OVERSEAS:
+            fx = self._history("USD/KRW", s)
+            ks = sorted(fx)
+            out = {}
+            for d, v in h.items():
+                prev = [k for k in ks if k <= d]
+                if prev:
+                    out[d] = v * fx[prev[-1]]
+            h = out
+        return h
 
     def _get(self, symbol: str) -> float:
         if symbol not in self._cache:

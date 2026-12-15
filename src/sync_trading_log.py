@@ -6,6 +6,8 @@
 3. FinanceDataReader로 최신 가격을 조회해 평가금액·수익·수익률을 계산한다.
 4. '보유주식' 데이터베이스(없으면 생성)와 페이지 본문의 보유주식 표(없으면 생성)를 갱신한다.
 5. 상단 요약(작성일자·총평가금액·총수익·총수익률), 최근 매매일기 섹션, more 페이지를 갱신한다.
+6. 분류별 비율 이미지(mychart) 아래에 추가 블록 3개를 갱신한다(insights.py).
+   🎯 목표 비중 점검 · 📈 내 수익률 vs 한 종목만 샀다면 · 💸 계좌별 세금 비교
 
 환경 변수
 - NOTION_TOKEN   : Notion Integration Token (GitHub Secrets)
@@ -37,6 +39,7 @@ from notion_api import Notion, block_text, norm_id, plain, rich_sig, rt
 from prices import PriceFetcher
 from timeutil import now_kst, stamp
 from category_chart import GitHubImageStore, aggregate, render_png
+import insights as ins
 
 DEFAULT_PAGE_ID = "42b69a578cf281978418d3a0c61f2a39"
 
@@ -522,6 +525,175 @@ def update_category_section(n: Notion, page_id: str, blocks: list[dict], url: st
         n.update_block(blocks[ii]["id"], {"image": {"external": {"url": url}}})
 
 
+# ---------------------------------------------------------------- 추가 블록 3개 (기말 프로젝트)
+
+REBAL_HEADING = "🎯 목표 비중 점검"
+PERF_HEADING = "📈 내 수익률 vs 한 종목만 샀다면"
+TAX_HEADING = "💸 계좌별 세금 비교"
+SECTION_END_TYPES = ("heading_1", "heading_2", "divider", "child_database", "child_page")
+
+REBAL_WHY = ("왜 만들었나: 11강에서 정한 기본 포트폴리오(코스피200 40%·S&P500 30%·나스닥100 30%, 한 상품 50% 이하)를 "
+             "내가 잘 지키고 있는지 매번 계산하기 귀찮아서. 리밸런싱은 6개월마다 하고, 그 사이에는 팔지 않고 "
+             "다음 달 매수 대상과 수량만 조정하기로 했다.")
+PERF_WHY = ("왜 만들었나: 10강에서 개별종목 하나보다 지수 여러 개로 나누는 게 낫다고 배웠는데, 정말 그런지 내 돈으로 확인하고 싶어서. "
+            "내가 산 날 같은 금액을 한 ETF에만 넣었다면 어땠을지와 내 실제 수익률을 매일 비교한다.")
+TAX_WHY = ("왜 만들었나: 13강을 듣고 코스피200 ETF는 일반계좌, 미국 지수 ETF는 ISA로 나눠 샀다. "
+           "이렇게 나눈 게 세금을 실제로 얼마나 줄여 주는지 숫자로 보고 싶어서.")
+
+REBAL_HEADER = ["지수", "종목이름", "목표", "현재", "차이", "상태", "다음 매수", "매수 후"]
+PERF_HEADER = ["시나리오", "투자원금", "평가금액", "수익률", "최저 수익률", "내 실제와 차이"]
+TAX_HEADER = ["계좌", "종목이름", "매입금액", "평가금액", "수익", "지금 팔면 세금", f"목표 {ins.GOAL_RATE:g}% 때 세금"]
+
+
+def quote(text: str) -> dict:
+    return {"type": "quote", "quote": {"rich_text": rt(text)}}
+
+
+def color_of(x: float) -> str | None:
+    r = round_half_up(x, 2)
+    return "red" if r > 0 else "blue" if r < 0 else None
+
+
+def rebal_rows(rb) -> list[list[list[dict]]]:
+    out = []
+    for r in rb.rows:
+        st_color = None if r.status.startswith("✅") else "red" if r.status.startswith("🚨") else "orange"
+        out.append([cell(r.label), cell(r.name), cell(f"{r.target:.0f}%"), cell(f"{r.now:.1f}%"),
+                    cell(f"{r.gap:+.1f}%p", color_of(r.gap)), cell(r.status, st_color),
+                    cell(f"{r.buy_qty}주" if r.buy_qty else "-"), cell(f"{r.after:.1f}%")])
+    return out
+
+
+def perf_rows(p) -> list[list[list[dict]]]:
+    out = []
+    for s in [p.mine] + p.others:
+        diff = "기준" if s is p.mine else f"{s.rate - p.mine.rate:+.2f}%p"
+        out.append([cell(s.name), cell(won(s.invested)), cell(won(s.value)),
+                    cell(pct(s.rate), color_of(s.rate)), cell(pct(s.worst), color_of(s.worst)),
+                    cell(diff, None if s is p.mine else color_of(s.rate - p.mine.rate))])
+    return out
+
+
+def tax_rows(tr) -> list[list[list[dict]]]:
+    out = [[cell(r.account), cell(r.name), cell(won(r.cost)), cell(won(r.value)),
+            cell(signed_won(r.profit), color_of(r.profit)), cell(won(r.tax_now)), cell(won(r.tax_goal))]
+           for r in tr.rows]
+    out.append([cell("비교"), cell("ISA 종목을 일반계좌에서 샀다면"), cell(""), cell(""), cell(""),
+                cell(won(tr.isa_as_general_now)), cell(won(tr.isa_as_general_goal))])
+    out.append([cell("절약"), cell("ISA로 아낀 세금"), cell(""), cell(""), cell(""),
+                cell(won(tr.saved_now), "red" if round_half_up(tr.saved_now) > 0 else None),
+                cell(won(tr.saved_goal), "red" if round_half_up(tr.saved_goal) > 0 else None)])
+    return out
+
+
+def section_end(blocks: list[dict], start: int) -> int:
+    j = start
+    while j + 1 < len(blocks) and blocks[j + 1]["type"] not in SECTION_END_TYPES:
+        j += 1
+    return j
+
+
+def find_heading(blocks: list[dict], text: str) -> int | None:
+    return next((i for i, b in enumerate(blocks) if b["type"] == "heading_2" and block_text(b).startswith(text)), None)
+
+
+def update_section(n: Notion, page_id: str, heading_text: str, after_heading: str | tuple, why: str,
+                   summary: str, header: list[str], rows: list, url: str | None) -> None:
+    """제목 → 인용(왜 만들었나, 처음 한 번만 쓰고 이후 건드리지 않음) → 결과 문단 → 표 → 이미지.
+    섹션이 없으면 after_heading 섹션 끝에 만들고, 있으면 글·표 행·이미지 링크만 갱신한다."""
+    blocks = n.children(page_id)
+    hi = find_heading(blocks, heading_text)
+    if hi is None:
+        cands = (after_heading,) if isinstance(after_heading, str) else after_heading
+        pi = next((i for i in (find_heading(blocks, a) for a in cands) if i is not None), None)
+        if pi is None:
+            raise RuntimeError(f"'{cands[0]}' 섹션을 찾지 못해 '{heading_text}' 섹션을 놓을 위치를 정할 수 없습니다.")
+        new = [heading(2, heading_text), quote(why), paragraph(summary), table_block(header, rows)]
+        if url:
+            new.append(image_block(url))
+        log(f"'{heading_text}' 섹션을 새로 만듭니다.")
+        n.append(page_id, new, after=blocks[section_end(blocks, pi)]["id"])
+        return
+    cursor = blocks[hi]["id"]
+    qi = find_after(blocks, hi, "quote")
+    if qi is None:
+        n.append(page_id, [quote(why)], after=cursor)
+        blocks = n.children(page_id)
+        hi = find_heading(blocks, heading_text)
+        qi = find_after(blocks, hi, "quote")
+    cursor = blocks[qi]["id"]
+    pi = find_after(blocks, qi, "paragraph")
+    if pi is None:
+        n.append(page_id, [paragraph(summary)], after=cursor)
+        blocks = n.children(page_id)
+        hi = find_heading(blocks, heading_text)
+        pi = find_after(blocks, find_after(blocks, hi, "quote"), "paragraph")
+    else:
+        set_text(n, blocks[pi], summary)
+    cursor = blocks[pi]["id"]
+    ti = find_after(blocks, pi, "table")
+    if ti is None:
+        n.append(page_id, [table_block(header, rows)], after=cursor)
+        blocks = n.children(page_id)
+        hi = find_heading(blocks, heading_text)
+        ti = find_after(blocks, hi, "table")
+    else:
+        head = n.children(blocks[ti]["id"])[:1]
+        if head and [plain(c) for c in head[0]["table_row"]["cells"]] != header:
+            n.update_block(head[0]["id"], {"table_row": {"cells": [cell(h) for h in header]}})
+        sync_table_rows(n, blocks[ti]["id"], rows)
+    if url:
+        ii = find_after(blocks, ti, "image")
+        if ii is None:
+            n.append(page_id, [image_block(url)], after=blocks[ti]["id"])
+        elif image_url(blocks[ii]) != url:
+            n.update_block(blocks[ii]["id"], {"image": {"external": {"url": url}}})
+
+
+def publish_png(store, png: bytes, path: str, what: str) -> str | None:
+    if store is None:
+        return None
+    now = now_kst()
+    base = store.upload(png, message=f"Update {what} {stamp(now)}", path=path)
+    return f"{base}?t={now.strftime('%Y%m%d%H%M%S')}"
+
+
+def compute_insights(holdings: list[Holding], trades: list[Trade], fetcher: PriceFetcher):
+    rb = ins.rebalance(holdings, trades)
+    tr = ins.tax_report(trades, holdings)
+    perf = None
+    valid = [t for t in trades if t.qty and t.price is not None]
+    if valid:
+        start = min(t.date for t in valid)
+        closes, cats = {}, {}
+        for t in valid:
+            cats.setdefault(t.key, t.category)
+        for k, c in cats.items():
+            try:
+                closes[k] = fetcher.history_krw(k, c, start)
+            except Exception as e:
+                log(f"[경고] 가격 기록 조회 실패 {k}: {e}")
+        if closes:
+            perf = ins.performance(valid, closes)
+    return rb, perf, tr
+
+
+def update_insights(n: Notion, page_id: str, holdings: list[Holding], trades: list[Trade],
+                    fetcher: PriceFetcher, store) -> None:
+    rb, perf, tr = compute_insights(holdings, trades, fetcher)
+    sub = f"{stamp()} 기준"
+    url = publish_png(store, ins.render_rebalance(rb, sub), "rebalance.png", "rebalance")
+    update_section(n, page_id, REBAL_HEADING, (CATEGORY_HEADING, HOLDING_HEADING), REBAL_WHY,
+                   ins.rebalance_summary(rb), REBAL_HEADER, rebal_rows(rb), url)
+    if perf is not None:
+        url = publish_png(store, ins.render_performance(perf, sub), "performance.png", "performance")
+        update_section(n, page_id, PERF_HEADING, REBAL_HEADING, PERF_WHY,
+                       ins.performance_summary(perf), PERF_HEADER, perf_rows(perf), url)
+    else:
+        log("[경고] 가격 기록이 없어 수익률 비교 섹션을 건너뜁니다.")
+    update_section(n, page_id, TAX_HEADING, (PERF_HEADING, REBAL_HEADING), TAX_WHY, ins.tax_summary(tr), TAX_HEADER, tax_rows(tr), None)
+
+
 # ---------------------------------------------------------------- main
 
 def child_databases(blocks: list[dict]) -> dict[str, dict]:
@@ -557,6 +729,11 @@ def run(n: Notion, page_id: str, fetcher: PriceFetcher, dry_run: bool = False,
         log(f"[dry-run] 총평가금액 {won(s.total_value)} 총수익 {signed_won(s.total_profit)} 총수익률 {pct(s.total_rate)}")
         for r in aggregate(holdings):
             log(f"[dry-run] 분류별 비율 {r.category}: {won(r.value)} ({r.ratio:.1f}%)")
+        rb, perf, tr = compute_insights(holdings, trades, fetcher)
+        log("[dry-run] " + ins.rebalance_summary(rb))
+        if perf:
+            log("[dry-run] " + ins.performance_summary(perf))
+        log("[dry-run] " + ins.tax_summary(tr))
         return holdings
 
     # 4) 보유주식 데이터베이스
@@ -582,6 +759,13 @@ def run(n: Notion, page_id: str, fetcher: PriceFetcher, dry_run: bool = False,
         except Exception as e:  # 이미지 실패가 나머지 갱신을 막지 않도록 하고, 실행은 실패로 표시
             chart_error = e
             log(f"[오류] 분류별 비율 갱신 실패: {e}")
+
+    # 7) 추가 블록 3개: 목표 비중 점검 · 수익률 비교 · 계좌별 세금 (분류별 비율 아래)
+    try:
+        update_insights(n, page_id, holdings, trades, fetcher, chart_store)
+    except Exception as e:
+        chart_error = chart_error or e
+        log(f"[오류] 추가 블록 갱신 실패: {e}")
 
     if more:
         update_more_page(n, more["id"], diaries, trades)

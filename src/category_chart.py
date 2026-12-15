@@ -159,10 +159,11 @@ class GitHubImageStore:
             raise RuntimeError(f"mychart 저장소 조회 실패 {r.status_code}: {r.text[:300]}")
         return r.json().get("default_branch") or "main"
 
-    def upload(self, png: bytes, message: str) -> str:
+    def upload(self, png: bytes, message: str, path: str | None = None) -> str:
         """같은 경로에 덮어쓰고, 공개(raw) 링크를 돌려준다."""
+        path = path or self.path
         branch = self.default_branch()
-        contents = self._url(f"/contents/{self.path}")
+        contents = self._url(f"/contents/{path}")
         sha, empty_repo = None, False
         r = self.s.get(contents, params={"ref": branch}, timeout=self.timeout)
         if r.status_code == 200:
@@ -179,4 +180,4 @@ class GitHubImageStore:
         r = self.s.put(contents, json=body, timeout=self.timeout)
         if r.status_code >= 400:
             raise RuntimeError(f"mychart 업로드 실패 {r.status_code}: {r.text[:300]}")
-        return f"https://raw.githubusercontent.com/{self.repo}/{branch}/{self.path}"
+        return f"https://raw.githubusercontent.com/{self.repo}/{branch}/{path}"
