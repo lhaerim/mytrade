@@ -145,3 +145,38 @@ def test_performance_summary_is_honest_when_mine_is_outside_range():
     assert p.mine.rate < min(s.rate for s in p.others) or p.mine.rate >= min(s.rate for s in p.others)
     txt = ins.performance_summary(p)
     assert ("사이에 머물렀다" in txt) == (min(s.rate for s in p.others) <= p.mine.rate <= max(s.rate for s in p.others))
+
+
+def test_more_page_found_by_prefix(monkeypatch):
+    from tests.fake_notion import FakeNotion
+    n = FakeNotion()
+    page = n.add_page()
+    pid = n.add_child_page(page, "more · 지난 매매일기 전체 보기")
+    blocks = n.children(page)
+    found = next((b for b in blocks if b["type"] == "child_page"
+                  and b["child_page"]["title"].strip().lower().startswith(S.MORE_PAGE_TITLE)), None)
+    assert found and found["id"] == pid
+
+
+@pytest.mark.insights
+def test_snapshot_images_uploaded_once_and_summary_format(clock):  # noqa: F811
+    n, page, _ = build_current()
+    store = FakeStore()
+    fetcher = PriceFetcher(fetch=lambda s: NOW[s], history=fake_history(HIST))
+    S.run(n, page, fetcher, chart_store=store)
+    snaps = sorted(p for p in store.paths if p.startswith("snapshots/"))
+    assert snaps == ["snapshots/category-2026-10-30.png", "snapshots/category-2026-11-20.png",
+                     "snapshots/category-2026-11-30.png"]
+    count = len(store.uploads)
+    S.run(n, page, fetcher, chart_store=store)
+    assert not any("snapshot" in m for _, m in store.uploads[count:])  # 과거 스냅샷은 다시 올리지 않음
+    top = [block_text(n.blocks[i]) for i in n.kids[page][:2]]
+    assert top[0].startswith("📅 작성일자: ") and top[0].endswith(" KST") and "(" in top[0]
+    assert top[1].startswith("💰 총평가금액: ") and " | 📊 총수익: " in top[1]
+
+
+def test_snapshot_holdings_uses_only_trades_until_that_day():
+    closes = {"102110": {date(2026, 11, 20): 76030.0}, "360750": {date(2026, 11, 20): 23665.0},
+              "367380": {date(2026, 11, 20): 26680.0}}
+    hs = {h.ticker: h for h in S.snapshot_holdings(trades(), date(2026, 11, 20), closes)}
+    assert hs["102110"].qty == 1 and hs["360750"].qty == 3 + 4 and hs["367380"].price == 26680.0

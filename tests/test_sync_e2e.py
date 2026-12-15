@@ -106,7 +106,7 @@ def test_first_run_creates_db_table_and_updates_page():
     assert types == ["heading_3", "heading_3", "divider", "heading_2", "paragraph", "table",
                      "child_page", "heading_2", "table", "divider",
                      "child_database", "child_database", "child_database"]
-    assert block_text(blocks[0]).startswith("📅 작성일자: ") and "(KST)" in block_text(blocks[0])
+    assert block_text(blocks[0]).startswith("📅 작성일자: ") and block_text(blocks[0]).endswith(" KST")
     assert block_text(blocks[4]) == "일기2"
     assert table_rows(n, blocks[5]["id"])[1:] == [
         ["2026-10-06", "TIGER 200", "102110", "매수", "2주", "111,885원", "국내ETF", "월 정기 적립식 매수"],

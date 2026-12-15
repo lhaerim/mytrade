@@ -18,7 +18,11 @@ class FakeStore:
         self.uploads = []
         self.fail = fail
 
+    def exists(self, path):
+        return path in getattr(self, "paths", set())
+
     def upload(self, png, message, path=None):
+        self.paths = getattr(self, "paths", set()) | {path or "category-ratio.png"}
         if self.fail:
             raise RuntimeError("403 Resource not accessible by personal access token")
         assert png[:8] == b"\x89PNG\r\n\x1a\n"
