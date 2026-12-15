@@ -291,9 +291,17 @@ def performance_summary(p: Performance) -> str:
     txt = (f"첫 투자({p.mine.dates[0].isoformat()}) 이후 내 수익률은 {p.mine.rate:+.2f}%, "
            f"가장 많이 빠졌을 때는 {p.mine.worst:+.2f}%였다.")
     if best and worst and best is not worst:
-        txt += (f" 같은 날 같은 돈을 {best.name.replace('만 샀다면', '')} 한 종목에만 넣었다면 {best.rate:+.2f}%, "
-                f"{worst.name.replace('만 샀다면', '')}에만 넣었다면 {worst.rate:+.2f}%였다. "
-                f"세 지수로 나눈 덕분에 최고와 최악 사이({worst.rate:+.2f}% ~ {best.rate:+.2f}%)에 머물렀다 — 10강 분산투자 효과.")
+        b, w = best.name.replace("만 샀다면", ""), worst.name.replace("만 샀다면", "")
+        txt += (f" 같은 날 같은 돈을 {b} 한 종목에만 넣었다면 {best.rate:+.2f}%, "
+                f"{w}에만 넣었다면 {worst.rate:+.2f}%였다.")
+        if worst.rate <= p.mine.rate <= best.rate:
+            txt += (f" 세 지수로 나눈 덕분에 최고와 최악 사이에 머물렀다. "
+                    f"최악({w})보다 {p.mine.rate - worst.rate:.2f}%p 덜 잃은 셈이다 — 10강 분산투자 효과.")
+        elif p.mine.rate < worst.rate:
+            txt += (" 이번 기간에는 한 종목에만 넣은 경우보다도 낮았다. 비중을 맞추려고 산 종목이 더 많이 빠졌기 때문이다. "
+                    "기간이 짧아 결론 내리기 이르니 6개월 리밸런싱 때 다시 비교한다.")
+        else:
+            txt += " 이번 기간에는 어느 한 종목에만 넣은 경우보다도 높았다."
     return txt
 
 
