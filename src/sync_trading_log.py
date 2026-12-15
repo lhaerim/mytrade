@@ -46,7 +46,7 @@ DEFAULT_PAGE_ID = "42b69a578cf281978418d3a0c61f2a39"
 DIARY_DB_TITLE = "매매일기"
 TRADE_DB_TITLE = "매매일지"
 HOLDING_DB_TITLE = "보유주식"
-MORE_PAGE_TITLE = "more"
+MORE_PAGE_TITLE = "more"  # 하위 페이지 제목이 more로 시작하면 된다 (예: "more · 지난 매매일기 전체 보기")
 
 SUMMARY_DATE_PREFIX = "📅 작성일자"
 SUMMARY_TOTAL_PREFIX = "💰 총평가금액"
@@ -744,7 +744,7 @@ def run(n: Notion, page_id: str, fetcher: PriceFetcher, dry_run: bool = False,
     update_summary(n, blocks, holdings)
     diary_end = update_latest_diary(n, page_id, blocks, diaries[0] if diaries else None, trades)
     blocks = n.children(page_id)  # 위에서 블록이 추가됐을 수 있으므로 다시 읽기
-    more = next((b for b in blocks if b["type"] == "child_page" and b["child_page"]["title"] == MORE_PAGE_TITLE), None)
+    more = next((b for b in blocks if b["type"] == "child_page" and b["child_page"]["title"].strip().lower().startswith(MORE_PAGE_TITLE)), None)
     anchor = more["id"] if more else diary_end
     update_holding_section(n, page_id, blocks, holdings, anchor)
 
