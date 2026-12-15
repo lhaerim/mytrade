@@ -65,3 +65,18 @@ def test_formats():
     assert signed_won(-12) == "-12원"
     assert pct(10.4812) == "+10.48%"
     assert pct(-6.26) == "-6.26%"
+
+
+def test_main_strips_pasted_token_whitespace(monkeypatch):
+    import sync_trading_log as S
+    seen = {}
+
+    class N:
+        def __init__(self, token):
+            seen["token"] = token
+    monkeypatch.setattr(S, "Notion", N)
+    monkeypatch.setattr(S, "run", lambda *a, **k: [])
+    monkeypatch.setattr("sys.argv", ["x"])
+    monkeypatch.setenv("NOTION_TOKEN", "ntn_abc \n")
+    monkeypatch.delenv("GH_CHART_TOKEN", raising=False)
+    assert S.main() == 0 and seen["token"] == "ntn_abc"

@@ -18,12 +18,12 @@ class FakeStore:
         self.uploads = []
         self.fail = fail
 
-    def upload(self, png, message):
+    def upload(self, png, message, path=None):
         if self.fail:
             raise RuntimeError("403 Resource not accessible by personal access token")
         assert png[:8] == b"\x89PNG\r\n\x1a\n"
         self.uploads.append((len(png), message))
-        return "https://raw.githubusercontent.com/me/mychart/main/category-ratio.png"
+        return f"https://raw.githubusercontent.com/me/mychart/main/{path or 'category-ratio.png'}"
 
 
 @pytest.fixture
