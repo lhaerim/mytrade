@@ -37,7 +37,7 @@ from holdings import (
 )
 from notion_api import Notion, block_text, norm_id, plain, rich_sig, rt
 from prices import PriceFetcher
-from timeutil import now_kst, stamp
+from timeutil import now_kst, stamp, stamp_long
 from category_chart import GitHubImageStore, aggregate, render_png
 import insights as ins
 
@@ -46,6 +46,7 @@ DEFAULT_PAGE_ID = "42b69a578cf281978418d3a0c61f2a39"
 DIARY_DB_TITLE = "매매일기"
 TRADE_DB_TITLE = "매매일지"
 HOLDING_DB_TITLE = "보유주식"
+UPDATE_MORE_TEXT = False  # more 페이지를 본문 텍스트로 갱신할지 (지금은 DB 보기 방식이라 끔)
 MORE_PAGE_TITLE = "more"  # 하위 페이지 제목이 more로 시작하면 된다 (예: "more · 지난 매매일기 전체 보기")
 
 SUMMARY_DATE_PREFIX = "📅 작성일자"
@@ -347,13 +348,26 @@ def sync_holding_db(n: Notion, db_id: str, holdings: list[Holding], rows: list[d
 
 # ---------------------------------------------------------------- 페이지 섹션
 
+def summary_rich(total_value: float, total_profit: float, total_rate: float, total_cost: float | None = None) -> list[dict]:
+    """💰 총평가금액: … | 📊 총수익: (색) | 🚀 총수익률: (색)  — 수익은 빨강(+)/파랑(-)"""
+    c = "red" if round_half_up(total_profit) > 0 else "blue" if round_half_up(total_profit) < 0 else None
+    head = f"💵 총매입금액: {won(total_cost)} | " if total_cost is not None else ""
+    return (rt(f"{head}{SUMMARY_TOTAL_PREFIX}: {won(total_value)} | 📊 총수익: ") + rt(signed_won(total_profit), c)
+            + rt(" | 🚀 총수익률: ") + rt(pct(total_rate), c))
+
+
+def set_rich(n: Notion, block: dict, rich: list[dict]) -> None:
+    t = block["type"]
+    if rich_sig(block[t].get("rich_text")) == rich_sig(rich):
+        return
+    n.update_block(block["id"], {t: {"rich_text": rich}})
+
+
 def update_summary(n: Notion, blocks: list[dict], holdings: list[Holding]) -> None:
     s = summarize(holdings)
-    line1 = f"{SUMMARY_DATE_PREFIX}: {stamp()}"
-    line2 = (
-        f"{SUMMARY_TOTAL_PREFIX}: {won(s.total_value)} · 📊 총수익: {signed_won(s.total_profit)}"
-        f" · 🚀 총수익률: {pct(s.total_rate)}"
-    )
+    line1 = f"{SUMMARY_DATE_PREFIX}: {stamp_long()}"
+    rich2 = summary_rich(s.total_value, s.total_profit, s.total_rate)
+    line2 = plain(rich2)
     found = 0
     for b in blocks:
         txt = block_text(b)
@@ -361,7 +375,7 @@ def update_summary(n: Notion, blocks: list[dict], holdings: list[Holding]) -> No
             set_text(n, b, line1)
             found += 1
         elif txt.startswith(SUMMARY_TOTAL_PREFIX):
-            set_text(n, b, line2)
+            set_rich(n, b, rich2)
             found += 1
     if found < 2:
         log("[경고] 상단 요약 두 줄(📅 작성일자 / 💰 총평가금액)을 찾지 못했습니다.")
@@ -658,6 +672,9 @@ def publish_png(store, png: bytes, path: str, what: str) -> str | None:
     return f"{base}?t={now.strftime('%Y%m%d%H%M%S')}"
 
 
+LAST_CLOSES: dict = {}  # 일기 스냅샷 이미지에 다시 쓰려고 보관
+
+
 def compute_insights(holdings: list[Holding], trades: list[Trade], fetcher: PriceFetcher):
     rb = ins.rebalance(holdings, trades)
     tr = ins.tax_report(trades, holdings)
@@ -675,7 +692,33 @@ def compute_insights(holdings: list[Holding], trades: list[Trade], fetcher: Pric
                 log(f"[경고] 가격 기록 조회 실패 {k}: {e}")
         if closes:
             perf = ins.performance(valid, closes)
+        LAST_CLOSES.clear()
+        LAST_CLOSES.update(closes)
     return rb, perf, tr
+
+
+def snapshot_holdings(trades: list[Trade], day: date, closes: dict) -> list[Holding]:
+    """day 종가 기준 보유주식 (그날까지의 매매만 반영)."""
+    hs = compute_holdings([t for t in trades if t.date <= day], warn=lambda _m: None)
+    for h in hs:
+        c = closes.get(h.key) or {}
+        ks = [k for k in c if k <= day]
+        h.price = c[max(ks)] if ks else h.avg_price
+    return hs
+
+
+def publish_snapshots(diaries: list[Diary], trades: list[Trade], closes: dict, store) -> None:
+    """매매일기마다 그날 종가 기준 분류별 비율 이미지를 mychart/snapshots/에 한 번만 올린다 (과거 기록이라 고정)."""
+    if store is None or not closes:
+        return
+    for d in diaries:
+        path = f"snapshots/category-{d.date.isoformat()}.png"
+        if store.exists(path):
+            continue
+        rows = aggregate(snapshot_holdings(trades, d.date, closes))
+        png = render_png(rows, subtitle=f"{d.date:%Y.%m.%d} 종가 기준 스냅샷")
+        store.upload(png, message=f"Add snapshot {d.date.isoformat()}", path=path)
+        log(f"스냅샷 이미지 업로드: {path}")
 
 
 def update_insights(n: Notion, page_id: str, holdings: list[Holding], trades: list[Trade],
@@ -763,12 +806,15 @@ def run(n: Notion, page_id: str, fetcher: PriceFetcher, dry_run: bool = False,
     # 7) 추가 블록 3개: 목표 비중 점검 · 수익률 비교 · 계좌별 세금 (분류별 비율 아래)
     try:
         update_insights(n, page_id, holdings, trades, fetcher, chart_store)
+        publish_snapshots(diaries, trades, LAST_CLOSES, chart_store)
     except Exception as e:
         chart_error = chart_error or e
         log(f"[오류] 추가 블록 갱신 실패: {e}")
 
-    if more:
+    if more and UPDATE_MORE_TEXT:
         update_more_page(n, more["id"], diaries, trades)
+    elif more:
+        log("more 페이지는 매매일기·매매일지 데이터베이스 보기로 운영합니다 (본문은 건드리지 않음).")
     else:
         log("[경고] 'more' 하위 페이지가 없어 건너뜁니다.")
     if chart_error:

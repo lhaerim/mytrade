@@ -159,6 +159,10 @@ class GitHubImageStore:
             raise RuntimeError(f"mychart 저장소 조회 실패 {r.status_code}: {r.text[:300]}")
         return r.json().get("default_branch") or "main"
 
+    def exists(self, path: str) -> bool:
+        r = self.s.get(self._url(f"/contents/{path}"), timeout=self.timeout)
+        return r.status_code == 200
+
     def upload(self, png: bytes, message: str, path: str | None = None) -> str:
         """같은 경로에 덮어쓰고, 공개(raw) 링크를 돌려준다."""
         path = path or self.path
